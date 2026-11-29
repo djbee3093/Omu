@@ -59,6 +59,8 @@ abstract interface class DinnerCalendarRepository {
   Future<CalendarSnapshot> load();
 
   Future<void> save(DateTime date, DinnerDetails dinner);
+
+  Future<void> delete(DateTime date);
 }
 
 class FirebaseDinnerCalendarRepository implements DinnerCalendarRepository {
@@ -149,6 +151,19 @@ class FirebaseDinnerCalendarRepository implements DinnerCalendarRepository {
         .collection('dinners')
         .doc(dinnerDateDocumentId(date))
         .set(dinner.toDocument(), SetOptions(merge: true));
+  }
+
+  @override
+  Future<void> delete(DateTime date) async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw StateError('Sign in to clear a dinner.');
+    }
+
+    await _firestore
+        .collection('dinners')
+        .doc(dinnerDateDocumentId(date))
+        .delete();
   }
 }
 

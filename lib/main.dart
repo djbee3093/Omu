@@ -20,6 +20,11 @@ DateTime _currentMonth() {
   return DateTime(now.year, now.month);
 }
 
+DateTime _today() {
+  final now = DateTime.now();
+  return DateTime(now.year, now.month, now.day);
+}
+
 const firebaseApiKey = String.fromEnvironment('FIREBASE_API_KEY');
 const firebaseAppId = String.fromEnvironment('FIREBASE_APP_ID');
 const firebaseMessagingSenderId = String.fromEnvironment(
@@ -474,6 +479,9 @@ class DinnerCalendarPage extends StatefulWidget {
 
 class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
   static const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  static const gridCrossAxisSpacing = 3.0;
+  static const gridMainAxisSpacing = 3.0;
+  static const gridChildAspectRatio = 0.60;
   static final _currentYear = DateTime.now().year;
   static final listStartDate = DateTime(
     _currentYear < 2026 ? _currentYear : 2026,
@@ -484,16 +492,19 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
   static const listItemExtent = 82.0;
 
   DateTime displayedMonth = _currentMonth();
-  DateTime listVisibleDate = _currentMonth();
+  DateTime listVisibleDate = _today();
   bool isListView = false;
   bool isLoading = true;
   bool isSaving = false;
   bool isSigningOut = false;
+  bool _needsCurrentDayPosition = true;
+  double _monthSwipeDistance = 0;
   String? loadError;
   late final DinnerCalendarRepository repository;
   late final ValueNotifier<DateTime> listHeaderMonth = ValueNotifier(
     displayedMonth,
   );
+  late final ScrollController monthController = ScrollController();
   late final ScrollController listController = ScrollController()
     ..addListener(_updateListMonth);
   CalendarUser? currentUser;
@@ -528,15 +539,6 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
     }
   }
 
-  void _refreshDinners() {
-    if (isLoading || isSaving) return;
-    setState(() {
-      isLoading = true;
-      loadError = null;
-    });
-    _loadDinners();
-  }
-
   Future<void> _signOut() async {
     if (isSigningOut) return;
     setState(() {
@@ -562,7 +564,7 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
   Future<void> _editDinner(DateTime date, DinnerDetails? dinner) async {
     final user = currentUser;
     if (user == null || isLoading || isSaving) return;
-    final result = await Navigator.push<DinnerDetails>(
+    final result = await Navigator.push<_DinnerEditResult>(
       context,
       MaterialPageRoute(
         builder: (context) => SetDinnerScreen(
@@ -580,11 +582,21 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
       loadError = null;
     });
     try {
-      await repository.save(date, result);
-      if (mounted) setState(() => dinners[_dateKey(date)] = result);
+      if (result is _SaveDinnerResult) {
+        await repository.save(date, result.dinner);
+        if (mounted) {
+          setState(() => dinners[_dateKey(date)] = result.dinner);
+        }
+      } else if (result is _ClearDinnerResult) {
+        await repository.delete(date);
+        if (mounted) setState(() => dinners.remove(_dateKey(date)));
+      } else {
+        throw StateError('Unknown dinner edit result.');
+      }
     } catch (exception) {
       if (mounted) {
-        setState(() => loadError = 'Could not save the dinner: $exception');
+        final action = result is _ClearDinnerResult ? 'clear' : 'save';
+        setState(() => loadError = 'Could not $action the dinner: $exception');
       }
     } finally {
       if (mounted) setState(() => isSaving = false);
@@ -643,15 +655,15 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
     setState(() {
       isListView = false;
       displayedMonth = currentMonth;
-      listVisibleDate = currentMonth;
+      listVisibleDate = _today();
       listHeaderMonth.value = currentMonth;
+      _needsCurrentDayPosition = true;
     });
   }
 
   void _showListView() {
     final currentMonth = _monthWithinListRange(_currentMonth());
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+    final today = _today();
     setState(() {
       isListView = true;
       displayedMonth = currentMonth;
@@ -667,6 +679,14 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
     });
   }
 
+  void _jumpToToday() {
+    if (isListView) {
+      _showListView();
+    } else {
+      _showMonthView();
+    }
+  }
+
   double _listOffsetFor(DateTime date) {
     final start = DateTime.utc(
       listStartDate.year,
@@ -675,6 +695,47 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
     );
     final target = DateTime.utc(date.year, date.month, date.day);
     return target.difference(start).inDays * listItemExtent;
+  }
+
+  void _positionCurrentDayInMonth(double gridWidth) {
+    if (!_needsCurrentDayPosition) return;
+    _needsCurrentDayPosition = false;
+
+    final today = _today();
+    if (displayedMonth.year != today.year ||
+        displayedMonth.month != today.month) {
+      return;
+    }
+
+    final dayIndex = leadingBlankDays + today.day - 1;
+    final weekIndex = dayIndex ~/ 7;
+    final cellWidth = (gridWidth - gridCrossAxisSpacing * 6) / 7;
+    final rowExtent = cellWidth / gridChildAspectRatio + gridMainAxisSpacing;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !monthController.hasClients) return;
+      final offset = weekIndex * rowExtent;
+      monthController.jumpTo(
+        offset.clamp(0.0, monthController.position.maxScrollExtent),
+      );
+    });
+  }
+
+  void _resetMonthScroll() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !monthController.hasClients) return;
+      monthController.jumpTo(0);
+    });
+  }
+
+  void _changeDisplayedMonth(int monthDelta) {
+    setState(() {
+      displayedMonth = DateTime(
+        displayedMonth.year,
+        displayedMonth.month + monthDelta,
+      );
+    });
+    _resetMonthScroll();
   }
 
   DateTime _monthWithinListRange(DateTime month) {
@@ -703,7 +764,10 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
       listVisibleDate = displayedMonth;
       listHeaderMonth.value = displayedMonth;
     });
-    if (!isListView) return;
+    if (!isListView) {
+      _resetMonthScroll();
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!listController.hasClients) return;
       final offset = _listOffsetFor(listVisibleDate);
@@ -715,6 +779,7 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
 
   @override
   void dispose() {
+    monthController.dispose();
     listController.dispose();
     listHeaderMonth.dispose();
     super.dispose();
@@ -748,10 +813,10 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
           ),
         ),
         actions: [
-          IconButton(
-            onPressed: isLoading || isSaving ? null : _refreshDinners,
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh calendar',
+          TextButton.icon(
+            onPressed: isLoading ? null : _jumpToToday,
+            icon: const Icon(Icons.today),
+            label: const Text('Jump to today'),
           ),
         ],
       ),
@@ -866,14 +931,7 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
                 children: [
                   if (!isListView)
                     IconButton(
-                      onPressed: () {
-                        setState(() {
-                          displayedMonth = DateTime(
-                            displayedMonth.year,
-                            displayedMonth.month - 1,
-                          );
-                        });
-                      },
+                      onPressed: () => _changeDisplayedMonth(-1),
                       icon: const Icon(Icons.chevron_left),
                       tooltip: 'Previous month',
                     ),
@@ -948,14 +1006,7 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
                   ),
                   if (!isListView)
                     IconButton(
-                      onPressed: () {
-                        setState(() {
-                          displayedMonth = DateTime(
-                            displayedMonth.year,
-                            displayedMonth.month + 1,
-                          );
-                        });
-                      },
+                      onPressed: () => _changeDisplayedMonth(1),
                       icon: const Icon(Icons.chevron_right),
                       tooltip: 'Next month',
                     ),
@@ -996,116 +1047,147 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
                     ? const Center(child: CircularProgressIndicator())
                     : isListView
                     ? _buildDayList(context)
-                    : GridView.builder(
-                        itemCount:
-                            ((leadingBlankDays + daysInMonth + 6) ~/ 7) * 7,
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 7,
-                              crossAxisSpacing: 3,
-                              mainAxisSpacing: 3,
-                              childAspectRatio: 0.60,
-                            ),
-                        itemBuilder: (context, index) {
-                          final day = index < leadingBlankDays
-                              ? null
-                              : index - leadingBlankDays + 1;
-                          final validDay = day != null && day <= daysInMonth;
-                          final date = DateTime(
-                            displayedMonth.year,
-                            displayedMonth.month,
-                            day ?? 1,
-                          );
-                          final isToday = validDay && _isToday(date);
-                          final dinner = validDay
-                              ? dinners[_dateKey(date)]
-                              : null;
-                          final cook = dinner?.cookName;
-                          return InkWell(
-                            onTap: !validDay || isSaving
-                                ? null
-                                : () => _editDinner(date, dinner),
-                            borderRadius: BorderRadius.circular(8),
-                            child: DecoratedBox(
-                              key: isToday
-                                  ? const ValueKey('today-month-cell')
-                                  : null,
-                              decoration: BoxDecoration(
-                                color: !validDay
-                                    ? colors.surface
-                                    : isToday
-                                    ? colors.primaryContainer.withValues(
-                                        alpha: 0.65,
-                                      )
-                                    : colors.surfaceContainerHighest,
-                                borderRadius: BorderRadius.circular(8),
-                                border: validDay
-                                    ? Border.all(
-                                        color: isToday
-                                            ? colors.primary
-                                            : colors.outlineVariant,
-                                        width: isToday ? 2 : 1,
-                                      )
-                                    : null,
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.all(5),
-                                child: !validDay
-                                    ? const SizedBox.shrink()
-                                    : Stack(
-                                        children: [
-                                          Align(
-                                            alignment: Alignment.topLeft,
-                                            child: Text(
-                                              '$day',
-                                              style: TextStyle(
-                                                color: colors.onSurface,
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                            ),
-                                          ),
-                                          Align(
-                                            alignment: Alignment.bottomLeft,
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
+                    : GestureDetector(
+                        onHorizontalDragStart: (_) {
+                          _monthSwipeDistance = 0;
+                        },
+                        onHorizontalDragUpdate: (details) {
+                          _monthSwipeDistance += details.delta.dx;
+                        },
+                        onHorizontalDragEnd: (_) {
+                          final swipeDistance = _monthSwipeDistance;
+                          _monthSwipeDistance = 0;
+                          if (swipeDistance.abs() < 60) return;
+                          _changeDisplayedMonth(swipeDistance < 0 ? 1 : -1);
+                        },
+                        onHorizontalDragCancel: () {
+                          _monthSwipeDistance = 0;
+                        },
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            _positionCurrentDayInMonth(constraints.maxWidth);
+                            return GridView.builder(
+                              controller: monthController,
+                              itemCount:
+                                  ((leadingBlankDays + daysInMonth + 6) ~/ 7) *
+                                  7,
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 7,
+                                    crossAxisSpacing: gridCrossAxisSpacing,
+                                    mainAxisSpacing: gridMainAxisSpacing,
+                                    childAspectRatio: gridChildAspectRatio,
+                                  ),
+                              itemBuilder: (context, index) {
+                                final day = index < leadingBlankDays
+                                    ? null
+                                    : index - leadingBlankDays + 1;
+                                final validDay =
+                                    day != null && day <= daysInMonth;
+                                final date = DateTime(
+                                  displayedMonth.year,
+                                  displayedMonth.month,
+                                  day ?? 1,
+                                );
+                                final isToday = validDay && _isToday(date);
+                                final dinner = validDay
+                                    ? dinners[_dateKey(date)]
+                                    : null;
+                                final cook = dinner?.cookName;
+                                return InkWell(
+                                  onTap: !validDay || isSaving
+                                      ? null
+                                      : () => _editDinner(date, dinner),
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: DecoratedBox(
+                                    key: isToday
+                                        ? const ValueKey('today-month-cell')
+                                        : null,
+                                    decoration: BoxDecoration(
+                                      color: !validDay
+                                          ? colors.surface
+                                          : isToday
+                                          ? colors.primaryContainer.withValues(
+                                              alpha: 0.65,
+                                            )
+                                          : colors.surfaceContainerHighest,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: validDay
+                                          ? Border.all(
+                                              color: isToday
+                                                  ? colors.primary
+                                                  : colors.outlineVariant,
+                                              width: isToday ? 2 : 1,
+                                            )
+                                          : null,
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(5),
+                                      child: !validDay
+                                          ? const SizedBox.shrink()
+                                          : Stack(
                                               children: [
-                                                Text(
-                                                  cook ?? 'No cook yet',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    color: cook == null
-                                                        ? colors
-                                                              .onSurfaceVariant
-                                                        : colors.primary,
-                                                    fontSize: 10,
-                                                    fontWeight: FontWeight.w600,
-                                                  ),
-                                                ),
-                                                if (dinner?.dinnerName != null)
-                                                  Text(
-                                                    dinner!.dinnerName!,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
+                                                Align(
+                                                  alignment: Alignment.topLeft,
+                                                  child: Text(
+                                                    '$day',
                                                     style: TextStyle(
-                                                      color: colors
-                                                          .onSurfaceVariant,
-                                                      fontSize: 10,
+                                                      color: colors.onSurface,
+                                                      fontWeight:
+                                                          FontWeight.w700,
                                                     ),
                                                   ),
+                                                ),
+                                                Align(
+                                                  alignment:
+                                                      Alignment.bottomLeft,
+                                                  child: Column(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Text(
+                                                        cook ?? 'No cook yet',
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          color: cook == null
+                                                              ? colors
+                                                                    .onSurfaceVariant
+                                                              : colors.primary,
+                                                          fontSize: 10,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                        ),
+                                                      ),
+                                                      if (dinner?.dinnerName !=
+                                                          null)
+                                                        Text(
+                                                          dinner!.dinnerName!,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            color: colors
+                                                                .onSurfaceVariant,
+                                                            fontSize: 10,
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ),
                                               ],
                                             ),
-                                          ),
-                                        ],
-                                      ),
-                              ),
-                            ),
-                          );
-                        },
+                                    ),
+                                  ),
+                                );
+                              },
+                            );
+                          },
+                        ),
                       ),
               ),
             ],
@@ -1211,6 +1293,18 @@ extension on _DinnerCalendarPageState {
   ][month - 1];
 }
 
+sealed class _DinnerEditResult {}
+
+final class _SaveDinnerResult extends _DinnerEditResult {
+  _SaveDinnerResult(this.dinner);
+
+  final DinnerDetails dinner;
+}
+
+final class _ClearDinnerResult extends _DinnerEditResult {
+  _ClearDinnerResult();
+}
+
 class SetDinnerScreen extends StatefulWidget {
   const SetDinnerScreen({
     super.key,
@@ -1280,6 +1374,31 @@ class _SetDinnerScreenState extends State<SetDinnerScreen> {
     }
   }
 
+  Future<void> _confirmClearDinner() async {
+    final shouldClear = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Clear dinner?'),
+        content: const Text(
+          'This removes the cook and dinner name for this date.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete dinner'),
+          ),
+        ],
+      ),
+    );
+    if (shouldClear == true && mounted) {
+      Navigator.pop(context, _ClearDinnerResult());
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -1312,6 +1431,14 @@ class _SetDinnerScreenState extends State<SetDinnerScreen> {
               child: Text(dinnerName ?? 'Set dinner name'),
             ),
             const Spacer(),
+            if (widget.initialCookUserId != null) ...[
+              OutlinedButton.icon(
+                onPressed: _confirmClearDinner,
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Clear dinner'),
+              ),
+              const SizedBox(height: 8),
+            ],
             FilledButton(
               onPressed: () {
                 final cook = widget.users.firstWhere(
@@ -1319,10 +1446,12 @@ class _SetDinnerScreenState extends State<SetDinnerScreen> {
                 );
                 Navigator.pop(
                   context,
-                  DinnerDetails(
-                    cookUserId: cook.userId,
-                    cookName: cook.displayName,
-                    dinnerName: dinnerName,
+                  _SaveDinnerResult(
+                    DinnerDetails(
+                      cookUserId: cook.userId,
+                      cookName: cook.displayName,
+                      dinnerName: dinnerName,
+                    ),
                   ),
                 );
               },

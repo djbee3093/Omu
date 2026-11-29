@@ -37,8 +37,9 @@ account cannot access the calendar until the owner approves it:
    calendar.
 
 Create the owner's `members/{uid}` document too. Approved members can view all
-members and shared dinners; signed-in users cannot create or change member
-documents from the app. Approval is managed manually in Firebase Console.
+members and shared dinners, and can create, update, or delete dinner entries in
+the app. Signed-in users cannot create or change member documents from the app.
+Approval is managed manually in Firebase Console.
 
 ## Run and build for web
 
@@ -65,7 +66,8 @@ firebase deploy --only hosting --project omu-household-manager
 ```
 
 Hosting serves `build/web` and rewrites app routes to `index.html`. The default
-Firebase project is also set in `.firebaserc`.
+Firebase project is also set in `.firebaserc`. Hosting sends no-cache headers
+so browsers revalidate app files after a deployment.
 
 ## Deploy from GitHub
 

@@ -52,6 +52,7 @@ test('anonymous users cannot read members or dinners', async () => {
   await assertFails(getDocs(collection(firestore, 'members')));
   await assertFails(getDoc(doc(firestore, 'dinners/2026-09-05')));
   await assertFails(getDocs(collection(firestore, 'dinners')));
+  await assertFails(deleteDoc(doc(firestore, 'dinners/2026-09-05')));
 });
 
 test('unapproved users can check their own approval but not access calendar data', async () => {
@@ -65,6 +66,7 @@ test('unapproved users can check their own approval but not access calendar data
   assert.equal(ownMember.exists(), false);
   await assertFails(getDocs(collection(firestore, 'members')));
   await assertFails(getDocs(collection(firestore, 'dinners')));
+  await assertFails(deleteDoc(doc(firestore, 'dinners/2026-09-05')));
   await assertFails(
     setDoc(doc(firestore, 'dinners/2026-09-06'), {
       cookUserId: 'alex',
@@ -104,7 +106,16 @@ test('approved members can create and update valid dinner documents', async () =
   assert.equal(savedDinner.data().dinnerName, null);
 });
 
-test('approved members cannot write malformed dinners or delete dinners', async () => {
+test('approved members can delete shared dinner documents', async () => {
+  const firestore = testEnvironment.authenticatedContext('alex').firestore();
+  const dinner = doc(firestore, 'dinners/2026-09-05');
+
+  await assertSucceeds(deleteDoc(dinner));
+  const deletedDinner = await assertSucceeds(getDoc(dinner));
+  assert.equal(deletedDinner.exists(), false);
+});
+
+test('approved members cannot write malformed dinners', async () => {
   const firestore = testEnvironment.authenticatedContext('alex').firestore();
 
   await assertFails(
@@ -132,7 +143,7 @@ test('approved members cannot write malformed dinners or delete dinners', async 
       unexpected: true,
     }),
   );
-  await assertFails(deleteDoc(doc(firestore, 'dinners/2026-09-05')));
+  await assertFails(deleteDoc(doc(firestore, 'dinners/not-a-date')));
 });
 
 test('clients cannot create, update, or delete member documents', async () => {
