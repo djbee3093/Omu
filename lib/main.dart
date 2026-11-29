@@ -4,6 +4,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 
 import 'data/dinner_calendar_repository.dart';
+import 'data/suggestion_repository.dart';
+import 'suggestion_box_page.dart';
 
 const _riceCream = Color(0xFFFFF8E8);
 const _riceSurface = Color(0xFFFFFCF5);
@@ -177,9 +179,14 @@ class AuthGate extends StatelessWidget {
 }
 
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key, this.firebaseConfigured = true});
+  const AuthScreen({
+    super.key,
+    this.firebaseConfigured = true,
+    this.sendPasswordResetEmail,
+  });
 
   final bool firebaseConfigured;
+  final Future<void> Function(String email)? sendPasswordResetEmail;
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -199,6 +206,14 @@ class _AuthScreenState extends State<AuthScreen> {
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
+  }
+
+  String? _validateEmail(String? value) {
+    final email = value?.trim() ?? '';
+    if (!email.contains('@') || !email.contains('.')) {
+      return 'Enter a valid email address';
+    }
+    return null;
   }
 
   Future<void> _submit() async {
@@ -229,6 +244,55 @@ class _AuthScreenState extends State<AuthScreen> {
       }
     } catch (exception) {
       if (mounted) setState(() => _error = 'Could not connect: $exception');
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _sendPasswordReset() async {
+    if (!widget.firebaseConfigured || _isBusy) return;
+
+    final email = _emailController.text.trim();
+    final emailError = _validateEmail(email);
+    if (emailError != null) {
+      setState(() {
+        _error = emailError;
+        _message = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _isBusy = true;
+      _message = null;
+      _error = null;
+    });
+    try {
+      final sendPasswordResetEmail =
+          widget.sendPasswordResetEmail ??
+          FirebaseAuth.instance.sendPasswordResetEmail;
+      await sendPasswordResetEmail(email);
+      if (mounted) {
+        setState(
+          () => _message = 'If an account exists for this email, a password reset link has been sent.',
+        );
+      }
+    } on FirebaseAuthException catch (exception) {
+      if (mounted) {
+        setState(() {
+          if (exception.code == 'user-not-found') {
+            _message = 'If an account exists for this email, a password reset link has been sent.';
+          } else {
+            _error = exception.message ?? exception.code;
+          }
+        });
+      }
+    } catch (exception) {
+      if (mounted) {
+        setState(
+          () => _error = 'Could not send a password reset email: $exception',
+        );
+      }
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
@@ -307,13 +371,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         prefixIcon: Icon(Icons.email_outlined),
                         border: OutlineInputBorder(),
                       ),
-                      validator: (value) {
-                        final email = value?.trim() ?? '';
-                        if (!email.contains('@') || !email.contains('.')) {
-                          return 'Enter a valid email address';
-                        }
-                        return null;
-                      },
+                      validator: _validateEmail,
                     ),
                     const SizedBox(height: 14),
                     TextFormField(
@@ -335,6 +393,16 @@ class _AuthScreenState extends State<AuthScreen> {
                         return null;
                       },
                     ),
+                    if (!_isSignUp)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: widget.firebaseConfigured && !_isBusy
+                              ? _sendPasswordReset
+                              : null,
+                          child: const Text('Forgot your password?'),
+                        ),
+                      ),
                     if (_error != null) ...[
                       const SizedBox(height: 16),
                       Text(_error!, style: TextStyle(color: colors.error)),
@@ -468,9 +536,15 @@ class _FirebaseAccessScreen extends StatelessWidget {
 }
 
 class DinnerCalendarPage extends StatefulWidget {
-  const DinnerCalendarPage({super.key, this.repository, this.signOut});
+  const DinnerCalendarPage({
+    super.key,
+    this.repository,
+    this.suggestionRepository,
+    this.signOut,
+  });
 
   final DinnerCalendarRepository? repository;
+  final SuggestionRepository? suggestionRepository;
   final Future<void> Function()? signOut;
 
   @override
@@ -881,9 +955,12 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
                 const SizedBox(height: 8),
                 FilledButton.tonalIcon(
                   onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Suggestion Box is coming soon.'),
+                    Navigator.pop(context);
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => SuggestionBoxPage(
+                          repository: widget.suggestionRepository,
+                        ),
                       ),
                     );
                   },
@@ -1066,6 +1143,14 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
                         child: LayoutBuilder(
                           builder: (context, constraints) {
                             _positionCurrentDayInMonth(constraints.maxWidth);
+                            final cellWidth =
+                                (constraints.maxWidth -
+                                    gridCrossAxisSpacing * 6) /
+                                7;
+                            final detailFontSize = (cellWidth * 0.13)
+                                .clamp(11.0, 15.0)
+                                .toDouble();
+                            final detailMaxLines = cellWidth >= 80 ? 2 : 1;
                             return GridView.builder(
                               controller: monthController,
                               itemCount:
@@ -1150,7 +1235,8 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
                                                     children: [
                                                       Text(
                                                         cook ?? 'No cook yet',
-                                                        maxLines: 1,
+                                                        maxLines:
+                                                            detailMaxLines,
                                                         overflow: TextOverflow
                                                             .ellipsis,
                                                         style: TextStyle(
@@ -1158,7 +1244,8 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
                                                               ? colors
                                                                     .onSurfaceVariant
                                                               : colors.primary,
-                                                          fontSize: 10,
+                                                          fontSize:
+                                                              detailFontSize,
                                                           fontWeight:
                                                               FontWeight.w600,
                                                         ),
@@ -1167,13 +1254,15 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
                                                           null)
                                                         Text(
                                                           dinner!.dinnerName!,
-                                                          maxLines: 1,
+                                                          maxLines:
+                                                              detailMaxLines,
                                                           overflow: TextOverflow
                                                               .ellipsis,
                                                           style: TextStyle(
                                                             color: colors
                                                                 .onSurfaceVariant,
-                                                            fontSize: 10,
+                                                            fontSize:
+                                                                detailFontSize,
                                                           ),
                                                         ),
                                                     ],

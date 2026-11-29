@@ -28,8 +28,11 @@ credentials. Never commit a service-account JSON key or embed one in the app.
 ## Accounts and member approval
 
 Household members can create accounts with **Sign up** on the app. A new
-account cannot access the calendar until the owner approves it:
+account cannot access the calendar until the owner approves it. Users who
+forget their password can select **Forgot your password?** on the sign-in screen
+to request a reset link by email.
 
+To approve a new account:
 1. In Firebase Console, open **Authentication** and find the new user's UID.
 2. In **Firestore Database**, create a document in the `members` collection
    whose document ID is that UID.
@@ -38,8 +41,10 @@ account cannot access the calendar until the owner approves it:
 
 Create the owner's `members/{uid}` document too. Approved members can view all
 members and shared dinners, and can create, update, or delete dinner entries in
-the app. Signed-in users cannot create or change member documents from the app.
-Approval is managed manually in Firebase Console.
+the app. The Suggestion Box is shared with approved members; they can add
+suggestions and delete an item after confirmation. Signed-in users cannot
+create or change member documents from the app. Approval is managed manually
+in Firebase Console.
 
 ## Run and build for web
 

@@ -13,7 +13,9 @@ import {
   doc,
   getDoc,
   getDocs,
+  serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
 } from 'firebase/firestore';
 
@@ -42,6 +44,10 @@ beforeEach(async () => {
       cookUserId: 'alex',
       dinnerName: 'Pasta',
     });
+    await setDoc(doc(firestore, 'suggestions/leftovers'), {
+      text: 'Use leftover vegetables',
+      createdAt: Timestamp.fromDate(new Date('2026-09-05T00:00:00Z')),
+    });
   });
 });
 
@@ -52,10 +58,13 @@ test('anonymous users cannot read members or dinners', async () => {
   await assertFails(getDocs(collection(firestore, 'members')));
   await assertFails(getDoc(doc(firestore, 'dinners/2026-09-05')));
   await assertFails(getDocs(collection(firestore, 'dinners')));
+  await assertFails(getDoc(doc(firestore, 'suggestions/leftovers')));
+  await assertFails(getDocs(collection(firestore, 'suggestions')));
   await assertFails(deleteDoc(doc(firestore, 'dinners/2026-09-05')));
+  await assertFails(deleteDoc(doc(firestore, 'suggestions/leftovers')));
 });
 
-test('unapproved users can check their own approval but not access calendar data', async () => {
+test('unapproved users can check their own approval but not access shared data', async () => {
   const firestore = testEnvironment
     .authenticatedContext('pending-user')
     .firestore();
@@ -66,7 +75,15 @@ test('unapproved users can check their own approval but not access calendar data
   assert.equal(ownMember.exists(), false);
   await assertFails(getDocs(collection(firestore, 'members')));
   await assertFails(getDocs(collection(firestore, 'dinners')));
+  await assertFails(getDocs(collection(firestore, 'suggestions')));
   await assertFails(deleteDoc(doc(firestore, 'dinners/2026-09-05')));
+  await assertFails(deleteDoc(doc(firestore, 'suggestions/leftovers')));
+  await assertFails(
+    setDoc(doc(firestore, 'suggestions/pending'), {
+      text: 'Try a new recipe',
+      createdAt: serverTimestamp(),
+    }),
+  );
   await assertFails(
     setDoc(doc(firestore, 'dinners/2026-09-06'), {
       cookUserId: 'alex',
@@ -113,6 +130,52 @@ test('approved members can delete shared dinner documents', async () => {
   await assertSucceeds(deleteDoc(dinner));
   const deletedDinner = await assertSucceeds(getDoc(dinner));
   assert.equal(deletedDinner.exists(), false);
+});
+
+test('approved members can read, create, and delete shared suggestions', async () => {
+  const firestore = testEnvironment.authenticatedContext('alex').firestore();
+  const suggestion = doc(firestore, 'suggestions/leftovers');
+  const newSuggestion = doc(firestore, 'suggestions/new-suggestion');
+
+  const existing = await assertSucceeds(getDoc(suggestion));
+  const suggestions = await assertSucceeds(
+    getDocs(collection(firestore, 'suggestions')),
+  );
+  assert.equal(existing.data().text, 'Use leftover vegetables');
+  assert.equal(suggestions.size, 1);
+
+  await assertSucceeds(
+    setDoc(newSuggestion, {
+      text: 'Try making dumplings',
+      createdAt: serverTimestamp(),
+    }),
+  );
+  await assertSucceeds(deleteDoc(suggestion));
+  const deletedSuggestion = await assertSucceeds(getDoc(suggestion));
+  assert.equal(deletedSuggestion.exists(), false);
+});
+
+test('approved members cannot create malformed suggestions', async () => {
+  const firestore = testEnvironment.authenticatedContext('alex').firestore();
+
+  await assertFails(
+    setDoc(doc(firestore, 'suggestions/blank'), {
+      text: '  ',
+      createdAt: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    setDoc(doc(firestore, 'suggestions/too-long'), {
+      text: 'a'.repeat(501),
+      createdAt: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    setDoc(doc(firestore, 'suggestions/invalid-time'), {
+      text: 'Try making dumplings',
+      createdAt: Timestamp.fromDate(new Date('2026-09-05T00:00:00Z')),
+    }),
+  );
 });
 
 test('approved members cannot write malformed dinners', async () => {

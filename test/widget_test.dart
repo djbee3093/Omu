@@ -12,6 +12,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:omu/data/dinner_calendar_repository.dart';
+import 'package:omu/data/suggestion_repository.dart';
 import 'package:omu/main.dart';
 
 void main() {
@@ -36,6 +37,59 @@ void main() {
 
     expect(find.text('Sign in screen'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('Forgot password sends a reset email without a password', (
+    tester,
+  ) async {
+    String? requestedEmail;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AuthScreen(
+          sendPasswordResetEmail: (email) async {
+            requestedEmail = email;
+          },
+        ),
+      ),
+    );
+
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'alex@example.com ',
+    );
+    await tester.tap(find.text('Forgot your password?'));
+    await tester.pumpAndSettle();
+
+    expect(requestedEmail, 'alex@example.com');
+    expect(
+      find.text(
+        'If an account exists for this email, a password reset link has been sent.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Password must be at least 6 characters'), findsNothing);
+  });
+
+  testWidgets('Forgot password validates the email before sending', (
+    tester,
+  ) async {
+    var resetRequested = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AuthScreen(
+          sendPasswordResetEmail: (_) async {
+            resetRequested = true;
+          },
+        ),
+      ),
+    );
+
+    await tester.enterText(find.byType(TextFormField).first, 'not-an-email');
+    await tester.tap(find.text('Forgot your password?'));
+    await tester.pumpAndSettle();
+
+    expect(resetRequested, isFalse);
+    expect(find.text('Enter a valid email address'), findsOneWidget);
   });
 
   test('DinnerDetails maps to a Firestore dinner document', () {
@@ -142,9 +196,63 @@ void main() {
     expect(find.text('Pasta'), findsNothing);
   });
 
+  testWidgets('Suggestions can be added and deleted from the suggestion box', (
+    tester,
+  ) async {
+    final suggestions = _FakeSuggestionRepository(
+      initialSuggestions: const [
+        Suggestion(id: 'soup', text: 'Try a new soup'),
+      ],
+    );
+    addTearDown(suggestions.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DinnerCalendarPage(
+          repository: _FakeDinnerCalendarRepository(),
+          suggestionRepository: suggestions,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Open menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Suggestion Box'));
+    await tester.pumpAndSettle();
+    expect(find.text('Make a suggestion'), findsOneWidget);
+    expect(find.text('Try a new soup'), findsOneWidget);
+
+    await tester.tap(find.text('Try a new soup'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete suggestion?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Try a new soup'), findsOneWidget);
+    expect(suggestions.suggestions, hasLength(1));
+
+    await tester.tap(find.text('Try a new soup'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete suggestion'));
+    await tester.pumpAndSettle();
+    expect(find.text('Try a new soup'), findsNothing);
+    expect(suggestions.suggestions, isEmpty);
+
+    await tester.tap(find.text('Make a suggestion'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'Have tacos for dinner');
+    await tester.tap(find.text('Save suggestion'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Have tacos for dinner'), findsOneWidget);
+    expect(suggestions.suggestions.single.text, 'Have tacos for dinner');
+  });
+
   testWidgets('Month and year selectors jump in both calendar views', (
     tester,
   ) async {
+    final currentMonth = DateTime.now().month;
+    final targetMonth = currentMonth == 1 ? 12 : 1;
+    final targetMonthName = _monthNames[targetMonth - 1];
     await tester.pumpWidget(
       MaterialApp(
         home: DinnerCalendarPage(repository: _FakeDinnerCalendarRepository()),
@@ -157,16 +265,9 @@ void main() {
     await tester.tap(find.text('2027').last);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byType(DropdownButton<int>).first);
+    await _selectMonth(tester, targetMonth);
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('March'),
-      -200,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.tap(find.text('March').last);
-    await tester.pumpAndSettle();
-    expect(find.text('March'), findsOneWidget);
+    expect(find.text(targetMonthName), findsOneWidget);
     expect(find.text('2027'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Open menu'));
@@ -176,21 +277,14 @@ void main() {
 
     await tester.tap(find.byType(DropdownButton<int>).last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('2026').last);
+    await tester.tap(find.text('2027').last);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byType(DropdownButton<int>).first);
+    await _selectMonth(tester, targetMonth);
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('November'),
-      200,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.tap(find.text('November').last);
-    await tester.pumpAndSettle();
-    expect(find.text('November'), findsOneWidget);
-    expect(find.text('2026'), findsOneWidget);
-    expect(find.text('1 Nov'), findsOneWidget);
+    expect(find.text(targetMonthName), findsOneWidget);
+    expect(find.text('2027'), findsOneWidget);
+    expect(find.text('1 ${targetMonthName.substring(0, 3)}'), findsOneWidget);
   });
 
   testWidgets('Switching calendar views resets to the current month', (
@@ -285,6 +379,34 @@ void main() {
     final todayRow = find.byKey(const ValueKey('today-list-row'));
     expect(todayRow, findsOneWidget);
     expect(tester.getTopLeft(todayRow).dy, lessThan(250));
+  });
+
+  testWidgets('Calendar dinner details scale up on browser-sized cells', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final today = DateUtils.dateOnly(DateTime.now());
+    final repository = _FakeDinnerCalendarRepository()
+      ..dinners[today] = const DinnerDetails(
+        cookUserId: 'user-alex',
+        cookName: 'Alex',
+        dinnerName: 'Pasta',
+      );
+    await tester.pumpWidget(
+      MaterialApp(home: DinnerCalendarPage(repository: repository)),
+    );
+    await tester.pumpAndSettle();
+
+    final cookName = tester.widget<Text>(find.text('Alex'));
+    final dinnerName = tester.widget<Text>(find.text('Pasta'));
+    expect(cookName.style?.fontSize, greaterThan(10));
+    expect(dinnerName.style?.fontSize, greaterThan(10));
+    expect(cookName.maxLines, 2);
+    expect(dinnerName.maxLines, 2);
   });
 
   testWidgets('Swiping the month grid changes calendar months', (tester) async {
@@ -417,7 +539,7 @@ Future<void> _selectMonth(WidgetTester tester, int month) async {
   await tester.scrollUntilVisible(
     find.text(_monthNames[month - 1]),
     month > currentMonth ? 200 : -200,
-    scrollable: find.byType(Scrollable).last,
+    scrollable: find.byType(Scrollable).at(1),
   );
   await tester.tap(find.text(_monthNames[month - 1]).last);
   await tester.pumpAndSettle();
@@ -472,4 +594,33 @@ class _FakeDinnerCalendarRepository implements DinnerCalendarRepository {
   Future<void> delete(DateTime date) async {
     dinners.remove(DateTime(date.year, date.month, date.day));
   }
+}
+
+class _FakeSuggestionRepository implements SuggestionRepository {
+  _FakeSuggestionRepository({List<Suggestion> initialSuggestions = const []})
+    : suggestions = List.of(initialSuggestions);
+
+  final List<Suggestion> suggestions;
+  final _changes = StreamController<List<Suggestion>>.broadcast();
+  var _nextId = 0;
+
+  @override
+  Stream<List<Suggestion>> watchSuggestions() async* {
+    yield List.unmodifiable(suggestions);
+    yield* _changes.stream;
+  }
+
+  @override
+  Future<void> addSuggestion(String text) async {
+    suggestions.add(Suggestion(id: 'suggestion-${_nextId++}', text: text));
+    _changes.add(List.unmodifiable(suggestions));
+  }
+
+  @override
+  Future<void> deleteSuggestion(String id) async {
+    suggestions.removeWhere((suggestion) => suggestion.id == id);
+    _changes.add(List.unmodifiable(suggestions));
+  }
+
+  Future<void> dispose() => _changes.close();
 }
