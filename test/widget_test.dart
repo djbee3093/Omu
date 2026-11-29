@@ -1,0 +1,294 @@
+// This is a basic Flutter widget test.
+//
+// To perform an interaction with a widget in your test, use the WidgetTester
+// utility in the flutter_test package. For example, you can send tap and scroll
+// gestures. You can also use WidgetTester to find child widgets in the widget
+// tree, read text, and verify that the values of widget properties are correct.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:omu/data/dinner_calendar_repository.dart';
+import 'package:omu/main.dart';
+
+void main() {
+  test('DinnerDetails maps to the shared-calendar database row', () {
+    const dinner = DinnerDetails(
+      cookUserId: 'user-alex',
+      cookName: 'Alex',
+      dinnerName: 'Pasta',
+    );
+
+    final row = dinner.toRow(date: DateTime(2026, 9, 5, 18));
+    final restored = DinnerDetails.fromRow({
+      'cook_user_id': row['cook_user_id'],
+      'dinner_name': row['dinner_name'],
+    }, cookName: dinner.cookName);
+
+    expect(row['dinner_date'], '2026-09-05');
+    expect(
+      row.keys,
+      unorderedEquals(['dinner_date', 'cook_user_id', 'dinner_name']),
+    );
+    expect(restored.cookUserId, dinner.cookUserId);
+    expect(restored.cookName, dinner.cookName);
+    expect(restored.dinnerName, dinner.dinnerName);
+  });
+
+  testWidgets('Saved dinners appear in month and list views', (tester) async {
+    final repository = _FakeDinnerCalendarRepository();
+    await tester.pumpWidget(
+      MaterialApp(home: DinnerCalendarPage(repository: repository)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('5'));
+    await tester.pumpAndSettle();
+    expect(find.text('Alex'), findsOneWidget);
+
+    await _saveDinnerName(tester, 'Pasta');
+    expect(repository.dinners, hasLength(1));
+    expect(repository.dinners.values.single.cookUserId, 'user-alex');
+    expect(find.text('Pasta'), findsOneWidget);
+
+    await tester.tap(find.text('5'));
+    await tester.pumpAndSettle();
+    await _saveDinnerName(tester, 'Soup');
+    expect(repository.dinners, hasLength(1));
+    expect(repository.dinners.values.single.dinnerName, 'Soup');
+    expect(find.text('Soup'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Open menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('List'));
+    await tester.pumpAndSettle();
+    expect(find.text('Soup'), findsOneWidget);
+    expect(find.text('Alex'), findsOneWidget);
+  });
+
+  testWidgets('Month and year selectors jump in both calendar views', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DinnerCalendarPage(repository: _FakeDinnerCalendarRepository()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(DropdownButton<int>).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2027').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(DropdownButton<int>).first);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('March'),
+      -200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('March').last);
+    await tester.pumpAndSettle();
+    expect(find.text('March'), findsOneWidget);
+    expect(find.text('2027'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Open menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('List'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(DropdownButton<int>).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2026').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(DropdownButton<int>).first);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('November'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('November').last);
+    await tester.pumpAndSettle();
+    expect(find.text('November'), findsOneWidget);
+    expect(find.text('2026'), findsOneWidget);
+    expect(find.text('1 Nov'), findsOneWidget);
+  });
+
+  testWidgets('Switching calendar views resets to the current month', (
+    tester,
+  ) async {
+    final now = DateTime.now();
+    final currentMonth = DateTime(now.year, now.month);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DinnerCalendarPage(repository: _FakeDinnerCalendarRepository()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widgetList<DropdownButton<int>>(find.byType(DropdownButton<int>))
+          .map((dropdown) => dropdown.value),
+      [currentMonth.month, currentMonth.year],
+    );
+
+    await _selectMonth(tester, currentMonth.month == 12 ? 11 : 1);
+    expect(
+      tester
+          .widgetList<DropdownButton<int>>(find.byType(DropdownButton<int>))
+          .first
+          .value,
+      isNot(currentMonth.month),
+    );
+
+    await tester.tap(find.byTooltip('Open menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('List'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widgetList<DropdownButton<int>>(find.byType(DropdownButton<int>))
+          .map((dropdown) => dropdown.value),
+      [currentMonth.month, currentMonth.year],
+    );
+
+    await _selectMonth(tester, currentMonth.month == 12 ? 11 : 1);
+    await tester.tap(find.byTooltip('Open menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Month'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widgetList<DropdownButton<int>>(find.byType(DropdownButton<int>))
+          .map((dropdown) => dropdown.value),
+      [currentMonth.month, currentMonth.year],
+    );
+  });
+
+  testWidgets('Highlights today in month and list views', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DinnerCalendarPage(repository: _FakeDinnerCalendarRepository()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('today-month-cell')), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Open menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('List'));
+    await tester.pumpAndSettle();
+
+    final todayRow = find.byKey(const ValueKey('today-list-row'));
+    expect(todayRow, findsOneWidget);
+    expect(tester.getTopLeft(todayRow).dy, lessThan(250));
+  });
+
+  testWidgets('Log out invokes the sign-out action', (tester) async {
+    var signOutCalled = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DinnerCalendarPage(
+          repository: _FakeDinnerCalendarRepository(),
+          signOut: () async {
+            signOutCalled = true;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Open menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Log out'));
+    await tester.pumpAndSettle();
+
+    expect(signOutCalled, isTrue);
+  });
+
+  testWidgets('Log out failures are shown on the calendar', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DinnerCalendarPage(
+          repository: _FakeDinnerCalendarRepository(),
+          signOut: () async => throw StateError('offline'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Open menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Log out'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Could not log out:'), findsOneWidget);
+  });
+}
+
+Future<void> _selectMonth(WidgetTester tester, int month) async {
+  final currentMonth = tester
+      .widgetList<DropdownButton<int>>(find.byType(DropdownButton<int>))
+      .first
+      .value!;
+  await tester.tap(find.byType(DropdownButton<int>).first);
+  await tester.pumpAndSettle();
+  await tester.scrollUntilVisible(
+    find.text(_monthNames[month - 1]),
+    month > currentMonth ? 200 : -200,
+    scrollable: find.byType(Scrollable).last,
+  );
+  await tester.tap(find.text(_monthNames[month - 1]).last);
+  await tester.pumpAndSettle();
+}
+
+const _monthNames = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+Future<void> _saveDinnerName(WidgetTester tester, String name) async {
+  await tester.tap(find.byType(OutlinedButton));
+  await tester.pumpAndSettle();
+  await tester.enterText(find.byType(TextField), name);
+  await tester.tap(find.text('Set name'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Save dinner'));
+  await tester.pumpAndSettle();
+}
+
+class _FakeDinnerCalendarRepository implements DinnerCalendarRepository {
+  static const _alex = CalendarUser(userId: 'user-alex', displayName: 'Alex');
+  static const _sam = CalendarUser(userId: 'user-sam', displayName: 'Sam');
+
+  final Map<DateTime, DinnerDetails> dinners = {};
+
+  @override
+  Future<CalendarSnapshot> load() async {
+    return CalendarSnapshot(
+      currentUser: _alex,
+      users: const [_alex, _sam],
+      dinners: Map.of(dinners),
+    );
+  }
+
+  @override
+  Future<void> save(DateTime date, DinnerDetails dinner) async {
+    dinners[DateTime(date.year, date.month, date.day)] = dinner;
+  }
+}

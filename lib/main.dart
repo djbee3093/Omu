@@ -1,0 +1,1268 @@
+import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+
+import 'data/dinner_calendar_repository.dart';
+
+DateTime _currentMonth() {
+  final now = DateTime.now();
+  return DateTime(now.year, now.month);
+}
+
+const firebaseApiKey = String.fromEnvironment('FIREBASE_API_KEY');
+const firebaseAppId = String.fromEnvironment('FIREBASE_APP_ID');
+const firebaseMessagingSenderId = String.fromEnvironment(
+  'FIREBASE_MESSAGING_SENDER_ID',
+);
+const firebaseProjectId = String.fromEnvironment('FIREBASE_PROJECT_ID');
+
+bool get firebaseConfigured =>
+    firebaseApiKey.isNotEmpty &&
+    firebaseAppId.isNotEmpty &&
+    firebaseMessagingSenderId.isNotEmpty &&
+    firebaseProjectId.isNotEmpty;
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (firebaseConfigured) {
+    await Firebase.initializeApp(
+      options: FirebaseOptions(
+        apiKey: firebaseApiKey,
+        appId: firebaseAppId,
+        messagingSenderId: firebaseMessagingSenderId,
+        projectId: firebaseProjectId,
+        authDomain: '$firebaseProjectId.firebaseapp.com',
+      ),
+    );
+  }
+  runApp(MyApp(firebaseConfigured: firebaseConfigured));
+}
+
+class MyApp extends StatelessWidget {
+  const MyApp({super.key, required this.firebaseConfigured});
+
+  final bool firebaseConfigured;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Omu',
+      theme: ThemeData(
+        colorScheme:
+            ColorScheme.fromSeed(
+              seedColor: const Color(0xFFFFC629),
+              brightness: Brightness.dark,
+            ).copyWith(
+              surface: const Color(0xFF2C4861),
+              surfaceContainerHighest: const Color(0xFF3B5A73),
+              outlineVariant: const Color(0xFF5B7890),
+              onSurface: const Color(0xFFF1F5F8),
+              onSurfaceVariant: const Color(0xFFD0DCE6),
+            ),
+        scaffoldBackgroundColor: const Color(0xFF263F56),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Color(0xFF263F56),
+          foregroundColor: Color(0xFFF1F5F8),
+          elevation: 0,
+        ),
+        useMaterial3: true,
+      ),
+      home: firebaseConfigured
+          ? const AuthGate()
+          : const AuthScreen(firebaseConfigured: false),
+    );
+  }
+}
+
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      initialData: FirebaseAuth.instance.currentUser,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _FirebaseAccessScreen(
+            message: 'Could not check your sign-in status: ${snapshot.error}',
+          );
+        }
+        if (!snapshot.hasData) return const _LoadingScreen();
+
+        final user = snapshot.data;
+        if (user == null) return const AuthScreen();
+
+        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: FirebaseFirestore.instance
+              .collection('members')
+              .doc(user.uid)
+              .snapshots(),
+          builder: (context, memberSnapshot) {
+            if (memberSnapshot.hasError) {
+              return _FirebaseAccessScreen(
+                user: user,
+                message:
+                    'Could not check Omu access: ${memberSnapshot.error}',
+              );
+            }
+            if (!memberSnapshot.hasData) return const _LoadingScreen();
+            if (!memberSnapshot.data!.exists) {
+              return _FirebaseAccessScreen(
+                user: user,
+                message:
+                    'Your account is waiting for approval. Ask the Omu owner to add your account.',
+                showUserId: true,
+              );
+            }
+            return const DinnerCalendarPage();
+          },
+        );
+      },
+    );
+  }
+}
+
+class AuthScreen extends StatefulWidget {
+  const AuthScreen({super.key, this.firebaseConfigured = true});
+
+  final bool firebaseConfigured;
+
+  @override
+  State<AuthScreen> createState() => _AuthScreenState();
+}
+
+class _AuthScreenState extends State<AuthScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+  bool _isSignUp = false;
+  bool _isBusy = false;
+  String? _message;
+  String? _error;
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!widget.firebaseConfigured || !_formKey.currentState!.validate()) {
+      return;
+    }
+    setState(() {
+      _isBusy = true;
+      _message = null;
+      _error = null;
+    });
+    try {
+      final auth = FirebaseAuth.instance;
+      if (_isSignUp) {
+        await auth.createUserWithEmailAndPassword(
+          email: _emailController.text.trim(),
+          password: _passwordController.text,
+        );
+      } else {
+        await auth.signInWithEmailAndPassword(
+          email: _emailController.text.trim(),
+          password: _passwordController.text,
+        );
+      }
+    } on FirebaseAuthException catch (exception) {
+      if (mounted) {
+        setState(() => _error = exception.message ?? exception.code);
+      }
+    } catch (exception) {
+      if (mounted) setState(() => _error = 'Could not connect: $exception');
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      height: 150,
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Image.asset(
+                        'assets/branding/omurice_logo.png',
+                        fit: BoxFit.contain,
+                        semanticLabel: 'Omu omurice logo',
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      'Omu',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.headlineMedium
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _isSignUp
+                          ? 'Create your Omu account'
+                          : 'Sign in to your group',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 28),
+                    if (!widget.firebaseConfigured) ...[
+                      const _ConfigurationNotice(),
+                      const SizedBox(height: 20),
+                    ],
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(value: false, label: Text('Sign in')),
+                        ButtonSegment(value: true, label: Text('Sign up')),
+                      ],
+                      selected: {_isSignUp},
+                      onSelectionChanged: widget.firebaseConfigured
+                          ? (selection) => setState(() {
+                              _isSignUp = selection.first;
+                              _error = null;
+                              _message = null;
+                            })
+                          : null,
+                    ),
+                    const SizedBox(height: 20),
+                    TextFormField(
+                      controller: _emailController,
+                      enabled: widget.firebaseConfigured && !_isBusy,
+                      keyboardType: TextInputType.emailAddress,
+                      autofillHints: const [AutofillHints.email],
+                      decoration: const InputDecoration(
+                        labelText: 'Email',
+                        prefixIcon: Icon(Icons.email_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                      validator: (value) {
+                        final email = value?.trim() ?? '';
+                        if (!email.contains('@') || !email.contains('.')) {
+                          return 'Enter a valid email address';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                    TextFormField(
+                      controller: _passwordController,
+                      enabled: widget.firebaseConfigured && !_isBusy,
+                      obscureText: true,
+                      autofillHints: _isSignUp
+                          ? const [AutofillHints.newPassword]
+                          : const [AutofillHints.password],
+                      decoration: const InputDecoration(
+                        labelText: 'Password',
+                        prefixIcon: Icon(Icons.lock_outline),
+                        border: OutlineInputBorder(),
+                      ),
+                      validator: (value) {
+                        if ((value ?? '').length < 6) {
+                          return 'Password must be at least 6 characters';
+                        }
+                        return null;
+                      },
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 16),
+                      Text(_error!, style: TextStyle(color: colors.error)),
+                    ],
+                    if (_message != null) ...[
+                      const SizedBox(height: 16),
+                      Text(_message!, style: TextStyle(color: colors.primary)),
+                    ],
+                    const SizedBox(height: 22),
+                    FilledButton(
+                      onPressed: widget.firebaseConfigured && !_isBusy
+                          ? _submit
+                          : null,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: _isBusy
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Text(_isSignUp ? 'Create account' : 'Sign in'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ConfigurationNotice extends StatelessWidget {
+  const _ConfigurationNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Card(
+      child: Padding(
+        padding: EdgeInsets.all(16),
+        child: Text(
+          'Add the Firebase web app values FIREBASE_API_KEY, FIREBASE_APP_ID, FIREBASE_MESSAGING_SENDER_ID, and FIREBASE_PROJECT_ID to enable Omu.',
+        ),
+      ),
+    );
+  }
+}
+
+class _LoadingScreen extends StatelessWidget {
+  const _LoadingScreen();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(body: Center(child: CircularProgressIndicator()));
+  }
+}
+
+class _FirebaseAccessScreen extends StatelessWidget {
+  const _FirebaseAccessScreen({
+    required this.message,
+    this.user,
+    this.showUserId = false,
+  });
+
+  final String message;
+  final User? user;
+  final bool showUserId;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Image.asset(
+                    'assets/branding/omurice_logo.png',
+                    height: 130,
+                    fit: BoxFit.contain,
+                    semanticLabel: 'Omu omurice logo',
+                  ),
+                  const SizedBox(height: 24),
+                  Text(message, textAlign: TextAlign.center),
+                  if (showUserId && user != null) ...[
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Share this user ID with the Omu owner so they can approve your account:',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
+                    SelectableText(
+                      user!.uid,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: colors.primary),
+                    ),
+                  ],
+                  if (user != null) ...[
+                    const SizedBox(height: 24),
+                    OutlinedButton(
+                      onPressed: () => FirebaseAuth.instance.signOut(),
+                      child: const Text('Sign out'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class DinnerCalendarPage extends StatefulWidget {
+  const DinnerCalendarPage({super.key, this.repository, this.signOut});
+
+  final DinnerCalendarRepository? repository;
+  final Future<void> Function()? signOut;
+
+  @override
+  State<DinnerCalendarPage> createState() => _DinnerCalendarPageState();
+}
+
+class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
+  static const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  static final _currentYear = DateTime.now().year;
+  static final listStartDate = DateTime(
+    _currentYear < 2026 ? _currentYear : 2026,
+  );
+  static final listEndDate = DateTime(
+    _currentYear >= 2028 ? _currentYear + 1 : 2028,
+  );
+  static const listItemExtent = 82.0;
+
+  DateTime displayedMonth = _currentMonth();
+  DateTime listVisibleDate = _currentMonth();
+  bool isListView = false;
+  bool isLoading = true;
+  bool isSaving = false;
+  bool isSigningOut = false;
+  String? loadError;
+  late final DinnerCalendarRepository repository;
+  late final ValueNotifier<DateTime> listHeaderMonth = ValueNotifier(
+    displayedMonth,
+  );
+  late final ScrollController listController = ScrollController()
+    ..addListener(_updateListMonth);
+  CalendarUser? currentUser;
+  List<CalendarUser> users = const [];
+  Map<DateTime, DinnerDetails> dinners = {};
+
+  @override
+  void initState() {
+    super.initState();
+    repository =
+        widget.repository ??
+        SupabaseDinnerCalendarRepository(Supabase.instance.client);
+    _loadDinners();
+  }
+
+  Future<void> _loadDinners() async {
+    try {
+      final snapshot = await repository.load();
+      if (!mounted) return;
+      setState(() {
+        currentUser = snapshot.currentUser;
+        users = snapshot.users;
+        dinners = snapshot.dinners;
+        loadError = null;
+      });
+    } catch (exception) {
+      if (mounted) {
+        setState(
+          () => loadError = 'Could not load the shared calendar: $exception',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  void _refreshDinners() {
+    if (isLoading || isSaving) return;
+    setState(() {
+      isLoading = true;
+      loadError = null;
+    });
+    _loadDinners();
+  }
+
+  Future<void> _signOut() async {
+    if (isSigningOut) return;
+    setState(() {
+      isSigningOut = true;
+      loadError = null;
+    });
+    try {
+      await (widget.signOut ?? Supabase.instance.client.auth.signOut)();
+    } catch (exception) {
+      if (mounted) {
+        setState(() => loadError = 'Could not log out: $exception');
+      }
+    } finally {
+      if (mounted) setState(() => isSigningOut = false);
+    }
+  }
+
+  DateTime _dateKey(DateTime date) => DateTime(date.year, date.month, date.day);
+
+  bool _isToday(DateTime date) =>
+      DateUtils.dateOnly(date) == DateUtils.dateOnly(DateTime.now());
+
+  Future<void> _editDinner(DateTime date, DinnerDetails? dinner) async {
+    final user = currentUser;
+    if (user == null || isLoading || isSaving) return;
+    final result = await Navigator.push<DinnerDetails>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => SetDinnerScreen(
+          users: users,
+          currentUserId: user.userId,
+          initialCookUserId: dinner?.cookUserId,
+          initialDinnerName: dinner?.dinnerName,
+        ),
+      ),
+    );
+    if (result == null) return;
+
+    setState(() {
+      isSaving = true;
+      loadError = null;
+    });
+    try {
+      await repository.save(date, result);
+      if (mounted) setState(() => dinners[_dateKey(date)] = result);
+    } catch (exception) {
+      if (mounted) {
+        setState(() => loadError = 'Could not save the dinner: $exception');
+      }
+    } finally {
+      if (mounted) setState(() => isSaving = false);
+    }
+  }
+
+  int get leadingBlankDays =>
+      DateTime(displayedMonth.year, displayedMonth.month, 1).weekday % 7;
+
+  int get daysInMonth =>
+      DateTime(displayedMonth.year, displayedMonth.month + 1, 0).day;
+
+  String get monthTitle => _monthTitle(displayedMonth);
+
+  String _monthTitle(DateTime month) =>
+      '${_monthName(month.month)} ${month.year}';
+
+  String _monthName(int month) => const [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ][month - 1];
+
+  int get listDayCount => listEndDate.difference(listStartDate).inDays;
+  int get listYearCount =>
+      listEndDate.subtract(const Duration(days: 1)).year -
+      listStartDate.year +
+      1;
+
+  void _updateListMonth() {
+    final dayOffset = ((listController.offset + 0.5) / listItemExtent).floor();
+    final visibleDate = DateTime.utc(
+      listStartDate.year,
+      listStartDate.month,
+      listStartDate.day,
+    ).add(Duration(days: dayOffset));
+    if (visibleDate.month != listVisibleDate.month ||
+        visibleDate.year != listVisibleDate.year) {
+      listVisibleDate = visibleDate;
+      displayedMonth = DateTime(visibleDate.year, visibleDate.month);
+      listHeaderMonth.value = displayedMonth;
+    }
+  }
+
+  void _showMonthView() {
+    final currentMonth = _currentMonth();
+    setState(() {
+      isListView = false;
+      displayedMonth = currentMonth;
+      listVisibleDate = currentMonth;
+      listHeaderMonth.value = currentMonth;
+    });
+  }
+
+  void _showListView() {
+    final currentMonth = _monthWithinListRange(_currentMonth());
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    setState(() {
+      isListView = true;
+      displayedMonth = currentMonth;
+      listVisibleDate = today;
+      listHeaderMonth.value = currentMonth;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!listController.hasClients) return;
+      final offset = _listOffsetFor(listVisibleDate);
+      listController.jumpTo(
+        offset.clamp(0.0, listController.position.maxScrollExtent),
+      );
+    });
+  }
+
+  double _listOffsetFor(DateTime date) {
+    final start = DateTime.utc(
+      listStartDate.year,
+      listStartDate.month,
+      listStartDate.day,
+    );
+    final target = DateTime.utc(date.year, date.month, date.day);
+    return target.difference(start).inDays * listItemExtent;
+  }
+
+  DateTime _monthWithinListRange(DateTime month) {
+    final firstMonth = DateTime(listStartDate.year, listStartDate.month);
+    final lastDate = listEndDate.subtract(const Duration(days: 1));
+    final lastMonth = DateTime(lastDate.year, lastDate.month);
+    if (month.isBefore(firstMonth)) return firstMonth;
+    if (month.isAfter(lastMonth)) return lastMonth;
+    return DateTime(month.year, month.month);
+  }
+
+  void _selectHeaderMonth(int month) {
+    final currentMonth = isListView ? listHeaderMonth.value : displayedMonth;
+    _selectHeaderDate(DateTime(currentMonth.year, month));
+  }
+
+  void _selectHeaderYear(int year) {
+    final currentMonth = isListView ? listHeaderMonth.value : displayedMonth;
+    _selectHeaderDate(DateTime(year, currentMonth.month));
+  }
+
+  void _selectHeaderDate(DateTime date) {
+    final selectedMonth = isListView ? _monthWithinListRange(date) : date;
+    setState(() {
+      displayedMonth = DateTime(selectedMonth.year, selectedMonth.month);
+      listVisibleDate = displayedMonth;
+      listHeaderMonth.value = displayedMonth;
+    });
+    if (!isListView) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!listController.hasClients) return;
+      final offset = _listOffsetFor(listVisibleDate);
+      listController.jumpTo(
+        offset.clamp(0.0, listController.position.maxScrollExtent),
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    listController.dispose();
+    listHeaderMonth.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: Builder(
+          builder: (context) => IconButton(
+            onPressed: () => Scaffold.of(context).openDrawer(),
+            icon: const Icon(Icons.menu),
+            tooltip: 'Open menu',
+          ),
+        ),
+        actions: [
+          IconButton(
+            onPressed: isLoading || isSaving ? null : _refreshDinners,
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Refresh calendar',
+          ),
+        ],
+      ),
+      drawer: Drawer(
+        width: MediaQuery.sizeOf(context).width * 0.78,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'View',
+                  style: Theme.of(context).textTheme.headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 20),
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _showMonthView();
+                  },
+                  icon: const Icon(Icons.calendar_month),
+                  label: const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Month'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _showListView();
+                  },
+                  icon: const Icon(Icons.view_week),
+                  label: const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('List'),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Text(
+                  'Boxes',
+                  style: Theme.of(context).textTheme.headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 20),
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Recipe Box is coming soon.'),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.menu_book_outlined),
+                  label: const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Recipe Box'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Suggestion Box is coming soon.'),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.lightbulb_outline),
+                  label: const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Suggestion Box'),
+                  ),
+                ),
+                const Spacer(),
+                FilledButton.tonalIcon(
+                  onPressed: isSigningOut
+                      ? null
+                      : () {
+                          Navigator.pop(context);
+                          _signOut();
+                        },
+                  icon: isSigningOut
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.logout),
+                  label: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(isSigningOut ? 'Logging out…' : 'Log out'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: isListView
+                    ? MainAxisAlignment.center
+                    : MainAxisAlignment.spaceBetween,
+                children: [
+                  if (!isListView)
+                    IconButton(
+                      onPressed: () {
+                        setState(() {
+                          displayedMonth = DateTime(
+                            displayedMonth.year,
+                            displayedMonth.month - 1,
+                          );
+                        });
+                      },
+                      icon: const Icon(Icons.chevron_left),
+                      tooltip: 'Previous month',
+                    ),
+                  ValueListenableBuilder<DateTime>(
+                    valueListenable: listHeaderMonth,
+                    builder: (context, headerMonth, child) {
+                      final selectedMonth = isListView
+                          ? headerMonth.month
+                          : displayedMonth.month;
+                      final selectedYear = isListView
+                          ? headerMonth.year
+                          : displayedMonth.year;
+                      final years = isListView
+                          ? List<int>.generate(
+                              listYearCount,
+                              (index) => listStartDate.year + index,
+                            )
+                          : List<int>.generate(
+                              101,
+                              (index) => selectedYear - 50 + index,
+                            );
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          DropdownButton<int>(
+                            value: selectedMonth,
+                            underline: const SizedBox.shrink(),
+                            menuMaxHeight: 320,
+                            isDense: true,
+                            items: List.generate(
+                              12,
+                              (index) => DropdownMenuItem(
+                                value: index + 1,
+                                child: Text(
+                                  _monthName(index + 1),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            onChanged: (month) {
+                              if (month != null) _selectHeaderMonth(month);
+                            },
+                          ),
+                          const SizedBox(width: 4),
+                          DropdownButton<int>(
+                            value: selectedYear,
+                            underline: const SizedBox.shrink(),
+                            menuMaxHeight: 320,
+                            isDense: true,
+                            items: years
+                                .map(
+                                  (year) => DropdownMenuItem(
+                                    value: year,
+                                    child: Text(
+                                      '$year',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (year) {
+                              if (year != null) _selectHeaderYear(year);
+                            },
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                  if (!isListView)
+                    IconButton(
+                      onPressed: () {
+                        setState(() {
+                          displayedMonth = DateTime(
+                            displayedMonth.year,
+                            displayedMonth.month + 1,
+                          );
+                        });
+                      },
+                      icon: const Icon(Icons.chevron_right),
+                      tooltip: 'Next month',
+                    ),
+                ],
+              ),
+              if (!isListView) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: weekdays
+                      .map(
+                        (day) => Expanded(
+                          child: Center(
+                            child: Text(
+                              day,
+                              style: TextStyle(
+                                color: colors.onSurfaceVariant,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (loadError != null)
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Text(
+                    loadError!,
+                    style: TextStyle(color: colors.error),
+                  ),
+                ),
+              Expanded(
+                child: isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : isListView
+                    ? _buildDayList(context)
+                    : GridView.builder(
+                        itemCount:
+                            ((leadingBlankDays + daysInMonth + 6) ~/ 7) * 7,
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 7,
+                              crossAxisSpacing: 3,
+                              mainAxisSpacing: 3,
+                              childAspectRatio: 0.60,
+                            ),
+                        itemBuilder: (context, index) {
+                          final day = index < leadingBlankDays
+                              ? null
+                              : index - leadingBlankDays + 1;
+                          final validDay = day != null && day <= daysInMonth;
+                          final date = DateTime(
+                            displayedMonth.year,
+                            displayedMonth.month,
+                            day ?? 1,
+                          );
+                          final isToday = validDay && _isToday(date);
+                          final dinner = validDay
+                              ? dinners[_dateKey(date)]
+                              : null;
+                          final cook = dinner?.cookName;
+                          return InkWell(
+                            onTap: !validDay || isSaving
+                                ? null
+                                : () => _editDinner(date, dinner),
+                            borderRadius: BorderRadius.circular(8),
+                            child: DecoratedBox(
+                              key: isToday
+                                  ? const ValueKey('today-month-cell')
+                                  : null,
+                              decoration: BoxDecoration(
+                                color: !validDay
+                                    ? colors.surface
+                                    : isToday
+                                    ? colors.primary.withValues(alpha: 0.18)
+                                    : colors.surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(8),
+                                border: validDay
+                                    ? Border.all(
+                                        color: isToday
+                                            ? colors.primary
+                                            : colors.outlineVariant,
+                                        width: isToday ? 2 : 1,
+                                      )
+                                    : null,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(5),
+                                child: !validDay
+                                    ? const SizedBox.shrink()
+                                    : Stack(
+                                        children: [
+                                          Align(
+                                            alignment: Alignment.topLeft,
+                                            child: Text(
+                                              '$day',
+                                              style: TextStyle(
+                                                color: colors.onSurface,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                          Align(
+                                            alignment: Alignment.bottomLeft,
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  cook ?? 'No cook yet',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: cook == null
+                                                        ? colors
+                                                              .onSurfaceVariant
+                                                        : colors.primary,
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                                if (dinner?.dinnerName != null)
+                                                  Text(
+                                                    dinner!.dinnerName!,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color: colors
+                                                          .onSurfaceVariant,
+                                                      fontSize: 10,
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+extension on _DinnerCalendarPageState {
+  Widget _buildDayList(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ListView.builder(
+      controller: listController,
+      itemCount: _DinnerCalendarPageState.listEndDate
+          .difference(_DinnerCalendarPageState.listStartDate)
+          .inDays,
+      itemExtent: _DinnerCalendarPageState.listItemExtent,
+      itemBuilder: (context, index) {
+        final date = _DinnerCalendarPageState.listStartDate.add(
+          Duration(days: index),
+        );
+        final isToday = _isToday(date);
+        final dinner = dinners[_dateKey(date)];
+        final cook = dinner?.cookName;
+        return InkWell(
+          onTap: isSaving ? null : () => _editDinner(date, dinner),
+          child: Container(
+            key: isToday ? const ValueKey('today-list-row') : null,
+            margin: const EdgeInsets.only(bottom: 3),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: isToday
+                  ? colors.primary.withValues(alpha: 0.18)
+                  : colors.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: isToday ? colors.primary : colors.outlineVariant,
+                width: isToday ? 2 : 1,
+              ),
+            ),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 74,
+                  child: Text(
+                    '${date.day} ${_shortMonth(date.month)}',
+                    style: TextStyle(
+                      color: colors.onSurface,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        cook ?? 'No cook yet',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: cook == null
+                              ? colors.onSurfaceVariant
+                              : colors.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (dinner?.dinnerName != null)
+                        Text(
+                          dinner!.dinnerName!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: colors.onSurfaceVariant),
+                        ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  String _shortMonth(int month) => const [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ][month - 1];
+}
+
+class SetDinnerScreen extends StatefulWidget {
+  const SetDinnerScreen({
+    super.key,
+    required this.users,
+    required this.currentUserId,
+    this.initialCookUserId,
+    this.initialDinnerName,
+  });
+
+  final List<CalendarUser> users;
+  final String currentUserId;
+  final String? initialCookUserId;
+  final String? initialDinnerName;
+
+  @override
+  State<SetDinnerScreen> createState() => _SetDinnerScreenState();
+}
+
+class _SetDinnerScreenState extends State<SetDinnerScreen> {
+  late String selectedCookUserId =
+      widget.initialCookUserId ?? widget.currentUserId;
+  late String? dinnerName = widget.initialDinnerName;
+  late final TextEditingController _dinnerNameController;
+
+  @override
+  void initState() {
+    super.initState();
+    _dinnerNameController = TextEditingController(text: dinnerName);
+  }
+
+  @override
+  void dispose() {
+    _dinnerNameController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _setDinnerName() async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Set dinner name'),
+        content: TextField(
+          controller: _dinnerNameController,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Dinner name'),
+          onSubmitted: (value) => Navigator.pop(context, value.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, _dinnerNameController.text.trim()),
+            child: const Text('Set name'),
+          ),
+        ],
+      ),
+    );
+    if (result != null && result.isNotEmpty) {
+      setState(() {
+        dinnerName = result;
+      });
+    } else {
+      _dinnerNameController.text = dinnerName ?? '';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Set dinner')),
+      body: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: selectedCookUserId,
+              decoration: const InputDecoration(labelText: 'Add person'),
+              items: widget.users
+                  .map(
+                    (user) => DropdownMenuItem(
+                      value: user.userId,
+                      child: Text(user.displayName),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (value) {
+                if (value != null) {
+                  setState(() => selectedCookUserId = value);
+                }
+              },
+            ),
+            const SizedBox(height: 24),
+            OutlinedButton(
+              onPressed: _setDinnerName,
+              child: Text(dinnerName ?? 'Set dinner name'),
+            ),
+            const Spacer(),
+            FilledButton(
+              onPressed: () {
+                final cook = widget.users.firstWhere(
+                  (user) => user.userId == selectedCookUserId,
+                );
+                Navigator.pop(
+                  context,
+                  DinnerDetails(
+                    cookUserId: cook.userId,
+                    cookName: cook.displayName,
+                    dinnerName: dinnerName,
+                  ),
+                );
+              },
+              child: const Text('Save dinner'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
