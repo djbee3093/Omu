@@ -72,7 +72,8 @@ Firebase project is also set in `.firebaserc`.
 The GitHub Actions workflow in `.github/workflows/deploy-hosting.yml` runs when
 commits are pushed to `main`. It analyzes the Flutter app, builds the web
 release, and deploys it to the live Firebase Hosting site. It does not deploy
-Firestore rules.
+Firestore rules. The workflow pins Flutter 3.47.2 to match the locally
+verified SDK.
 
 Before the first push, configure the repository's **Settings → Secrets and
 variables → Actions**:
