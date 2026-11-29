@@ -5,6 +5,16 @@ import 'package:firebase_core/firebase_core.dart';
 
 import 'data/dinner_calendar_repository.dart';
 
+const _riceCream = Color(0xFFFFF8E8);
+const _riceSurface = Color(0xFFFFFCF5);
+const _riceSurfaceVariant = Color(0xFFF3E7CE);
+const _riceOutline = Color(0xFFDCCBA7);
+const _eggYolk = Color(0xFFFFD84D);
+const _eggYolkInk = Color(0xFF8B5C00);
+const _ketchup = Color(0xFFC53A2F);
+const _omuInk = Color(0xFF35291C);
+const _mutedInk = Color(0xFF6E5B42);
+
 DateTime _currentMonth() {
   final now = DateTime.now();
   return DateTime(now.year, now.month);
@@ -51,20 +61,50 @@ class MyApp extends StatelessWidget {
       theme: ThemeData(
         colorScheme:
             ColorScheme.fromSeed(
-              seedColor: const Color(0xFFFFC629),
-              brightness: Brightness.dark,
+              seedColor: _eggYolk,
+              brightness: Brightness.light,
             ).copyWith(
-              surface: const Color(0xFF2C4861),
-              surfaceContainerHighest: const Color(0xFF3B5A73),
-              outlineVariant: const Color(0xFF5B7890),
-              onSurface: const Color(0xFFF1F5F8),
-              onSurfaceVariant: const Color(0xFFD0DCE6),
+              primary: _eggYolkInk,
+              onPrimary: Colors.white,
+              primaryContainer: _eggYolk,
+              onPrimaryContainer: _omuInk,
+              secondary: _ketchup,
+              onSecondary: Colors.white,
+              secondaryContainer: const Color(0xFFFFE7B5),
+              onSecondaryContainer: _omuInk,
+              surface: _riceSurface,
+              surfaceContainerHighest: _riceSurfaceVariant,
+              outlineVariant: _riceOutline,
+              onSurface: _omuInk,
+              onSurfaceVariant: _mutedInk,
+              error: _ketchup,
+              onError: Colors.white,
             ),
-        scaffoldBackgroundColor: const Color(0xFF263F56),
+        scaffoldBackgroundColor: _riceCream,
         appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFF263F56),
-          foregroundColor: Color(0xFFF1F5F8),
+          backgroundColor: _riceCream,
+          foregroundColor: _omuInk,
           elevation: 0,
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: _riceSurface,
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.all(Radius.circular(12)),
+            borderSide: BorderSide(color: _ketchup, width: 2),
+          ),
+          floatingLabelStyle: const TextStyle(color: _ketchup),
+        ),
+        textSelectionTheme: TextSelectionThemeData(
+          cursorColor: _ketchup,
+          selectionColor: _ketchup.withValues(alpha: 0.22),
+          selectionHandleColor: _ketchup,
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: _eggYolk,
+            foregroundColor: _omuInk,
+          ),
         ),
         useMaterial3: true,
       ),
@@ -112,16 +152,14 @@ class AuthGate extends StatelessWidget {
             if (memberSnapshot.hasError) {
               return _FirebaseAccessScreen(
                 user: user,
-                message:
-                    'Could not check Omu access: ${memberSnapshot.error}',
+                message: 'Could not check Omu access: ${memberSnapshot.error}',
               );
             }
             if (!memberSnapshot.hasData) return const _LoadingScreen();
             if (!memberSnapshot.data!.exists) {
               return _FirebaseAccessScreen(
                 user: user,
-                message:
-                    'Your account is waiting for approval. Ask the Omu owner to add your account.',
+                message: 'Your account is waiting for approval. Ask the Omu owner to add your account.',
                 showUserId: true,
               );
             }
@@ -379,11 +417,18 @@ class _FirebaseAccessScreen extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Image.asset(
-                    'assets/branding/omurice_logo.png',
+                  Container(
                     height: 130,
-                    fit: BoxFit.contain,
-                    semanticLabel: 'Omu omurice logo',
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Image.asset(
+                      'assets/branding/omurice_logo.png',
+                      fit: BoxFit.contain,
+                      semanticLabel: 'Omu omurice logo',
+                    ),
                   ),
                   const SizedBox(height: 24),
                   Text(message, textAlign: TextAlign.center),
@@ -688,6 +733,20 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
             tooltip: 'Open menu',
           ),
         ),
+        title: Container(
+          width: 64,
+          height: 40,
+          padding: const EdgeInsets.all(2),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Image.asset(
+            'assets/branding/omurice_logo.png',
+            fit: BoxFit.contain,
+            semanticLabel: 'Omu omurice logo',
+          ),
+        ),
         actions: [
           IconButton(
             onPressed: isLoading || isSaving ? null : _refreshDinners,
@@ -975,7 +1034,9 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
                                 color: !validDay
                                     ? colors.surface
                                     : isToday
-                                    ? colors.primary.withValues(alpha: 0.18)
+                                    ? colors.primaryContainer.withValues(
+                                        alpha: 0.65,
+                                      )
                                     : colors.surfaceContainerHighest,
                                 borderRadius: BorderRadius.circular(8),
                                 border: validDay
@@ -1079,7 +1140,7 @@ extension on _DinnerCalendarPageState {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
               color: isToday
-                  ? colors.primary.withValues(alpha: 0.18)
+                  ? colors.primaryContainer.withValues(alpha: 0.65)
                   : colors.surfaceContainerHighest,
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
