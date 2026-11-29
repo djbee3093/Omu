@@ -1,0 +1,20 @@
+{
+  "name": "omu-firestore-rules",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.12.0"
+  },
+  "scripts": {
+    "test:firestore-rules": "firebase emulators:exec --only firestore --project demo-omu-rules \"npm run test:firestore-rules:unit\"",
+    "test:firestore-rules:unit": "node --test test/firestore.rules.test.js",
+    "deploy:firestore-rules": "firebase deploy --only firestore:rules"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.4.0"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.14.7"
+  }
+}

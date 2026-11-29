@@ -5,34 +5,77 @@
 // gestures. You can also use WidgetTester to find child widgets in the widget
 // tree, read text, and verify that the values of widget properties are correct.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:omu/data/dinner_calendar_repository.dart';
 import 'package:omu/main.dart';
 
 void main() {
-  test('DinnerDetails maps to the shared-calendar database row', () {
+  testWidgets('AuthGate shows sign-in when auth emits a signed-out user', (
+    tester,
+  ) async {
+    final authStateChanges = StreamController<User?>.broadcast();
+    addTearDown(authStateChanges.close);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AuthGate(
+          authStateChanges: authStateChanges.stream,
+          signedOutBuilder: (_) => const Text('Sign in screen'),
+        ),
+      ),
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    authStateChanges.add(null);
+    await tester.pump();
+
+    expect(find.text('Sign in screen'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  test('DinnerDetails maps to a Firestore dinner document', () {
     const dinner = DinnerDetails(
       cookUserId: 'user-alex',
       cookName: 'Alex',
       dinnerName: 'Pasta',
     );
 
-    final row = dinner.toRow(date: DateTime(2026, 9, 5, 18));
-    final restored = DinnerDetails.fromRow({
-      'cook_user_id': row['cook_user_id'],
-      'dinner_name': row['dinner_name'],
-    }, cookName: dinner.cookName);
-
-    expect(row['dinner_date'], '2026-09-05');
-    expect(
-      row.keys,
-      unorderedEquals(['dinner_date', 'cook_user_id', 'dinner_name']),
+    final document = dinner.toDocument();
+    final restored = DinnerDetails.fromDocument(
+      document,
+      cookName: dinner.cookName,
     );
+
+    expect(document, {'cookUserId': 'user-alex', 'dinnerName': 'Pasta'});
     expect(restored.cookUserId, dinner.cookUserId);
     expect(restored.cookName, dinner.cookName);
     expect(restored.dinnerName, dinner.dinnerName);
+  });
+
+  test('Dinner document IDs use a zero-padded local calendar date', () {
+    expect(dinnerDateDocumentId(DateTime(2026, 9, 5, 18)), '2026-09-05');
+  });
+
+  test('DinnerDetails rejects invalid Firestore document values', () {
+    expect(
+      () => DinnerDetails.fromDocument({
+        'cookUserId': 12,
+        'dinnerName': null,
+      }, cookName: 'Alex'),
+      throwsFormatException,
+    );
+    expect(
+      () => DinnerDetails.fromDocument({
+        'cookUserId': 'user-alex',
+        'dinnerName': 12,
+      }, cookName: 'Alex'),
+      throwsFormatException,
+    );
   });
 
   testWidgets('Saved dinners appear in month and list views', (tester) async {

@@ -76,23 +76,32 @@ class MyApp extends StatelessWidget {
 }
 
 class AuthGate extends StatelessWidget {
-  const AuthGate({super.key});
+  const AuthGate({super.key, this.authStateChanges, this.signedOutBuilder});
+
+  final Stream<User?>? authStateChanges;
+  final WidgetBuilder? signedOutBuilder;
 
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<User?>(
-      stream: FirebaseAuth.instance.authStateChanges(),
-      initialData: FirebaseAuth.instance.currentUser,
+      stream: authStateChanges ?? FirebaseAuth.instance.authStateChanges(),
+      initialData: authStateChanges == null
+          ? FirebaseAuth.instance.currentUser
+          : null,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return _FirebaseAccessScreen(
             message: 'Could not check your sign-in status: ${snapshot.error}',
           );
         }
-        if (!snapshot.hasData) return const _LoadingScreen();
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const _LoadingScreen();
+        }
 
         final user = snapshot.data;
-        if (user == null) return const AuthScreen();
+        if (user == null) {
+          return signedOutBuilder?.call(context) ?? const AuthScreen();
+        }
 
         return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
           stream: FirebaseFirestore.instance
@@ -449,9 +458,7 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
   @override
   void initState() {
     super.initState();
-    repository =
-        widget.repository ??
-        SupabaseDinnerCalendarRepository(Supabase.instance.client);
+    repository = widget.repository ?? FirebaseDinnerCalendarRepository();
     _loadDinners();
   }
 
@@ -492,7 +499,7 @@ class _DinnerCalendarPageState extends State<DinnerCalendarPage> {
       loadError = null;
     });
     try {
-      await (widget.signOut ?? Supabase.instance.client.auth.signOut)();
+      await (widget.signOut ?? FirebaseAuth.instance.signOut)();
     } catch (exception) {
       if (mounted) {
         setState(() => loadError = 'Could not log out: $exception');

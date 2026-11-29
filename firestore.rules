@@ -1,0 +1,48 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function approvedMember() {
+      return signedIn()
+        && exists(
+          /databases/$(database)/documents/members/$(request.auth.uid)
+        );
+    }
+
+    function validDinner() {
+      return request.resource.data.keys().hasAll(['cookUserId', 'dinnerName'])
+        && request.resource.data.keys().hasOnly(['cookUserId', 'dinnerName'])
+        && request.resource.data.cookUserId is string
+        && request.resource.data.cookUserId.size() > 0
+        && exists(
+          /databases/$(database)/documents/members/$(request.resource.data.cookUserId)
+        )
+        && (
+          request.resource.data.dinnerName == null
+          || (
+            request.resource.data.dinnerName is string
+            && request.resource.data.dinnerName.size() > 0
+          )
+        );
+    }
+
+    match /members/{memberUid} {
+      allow get: if signedIn()
+        && (request.auth.uid == memberUid || approvedMember());
+      allow list: if approvedMember();
+      allow create, update, delete: if false;
+    }
+
+    match /dinners/{dateId} {
+      allow read: if approvedMember();
+      allow create, update: if approvedMember()
+        && dateId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && validDinner();
+      allow delete: if false;
+    }
+  }
+}

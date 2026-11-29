@@ -1,4 +1,5 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 class CalendarUser {
   const CalendarUser({required this.userId, required this.displayName});
@@ -18,23 +19,27 @@ class DinnerDetails {
   final String cookName;
   final String? dinnerName;
 
-  factory DinnerDetails.fromRow(
+  factory DinnerDetails.fromDocument(
     Map<String, dynamic> row, {
     required String cookName,
   }) {
+    final cookUserId = row['cookUserId'];
+    final dinnerName = row['dinnerName'];
+    if (cookUserId is! String || cookUserId.isEmpty) {
+      throw const FormatException('A dinner document has no cook user ID.');
+    }
+    if (dinnerName != null && dinnerName is! String) {
+      throw const FormatException('A dinner name must be a string or null.');
+    }
     return DinnerDetails(
-      cookUserId: row['cook_user_id'] as String,
+      cookUserId: cookUserId,
       cookName: cookName,
-      dinnerName: row['dinner_name'] as String?,
+      dinnerName: dinnerName as String?,
     );
   }
 
-  Map<String, dynamic> toRow({required DateTime date}) {
-    return {
-      'dinner_date': _dateString(date),
-      'cook_user_id': cookUserId,
-      'dinner_name': dinnerName,
-    };
+  Map<String, dynamic> toDocument() {
+    return {'cookUserId': cookUserId, 'dinnerName': dinnerName};
   }
 }
 
@@ -56,55 +61,74 @@ abstract interface class DinnerCalendarRepository {
   Future<void> save(DateTime date, DinnerDetails dinner);
 }
 
-class SupabaseDinnerCalendarRepository implements DinnerCalendarRepository {
-  SupabaseDinnerCalendarRepository(this._client);
+class FirebaseDinnerCalendarRepository implements DinnerCalendarRepository {
+  FirebaseDinnerCalendarRepository({
+    FirebaseAuth? auth,
+    FirebaseFirestore? firestore,
+  }) : _auth = auth ?? FirebaseAuth.instance,
+       _firestore = firestore ?? FirebaseFirestore.instance;
 
-  final SupabaseClient _client;
+  final FirebaseAuth _auth;
+  final FirebaseFirestore _firestore;
 
   @override
   Future<CalendarSnapshot> load() async {
-    final user = _client.auth.currentUser;
+    final user = _auth.currentUser;
     if (user == null) {
       throw StateError('Sign in to view the dinner calendar.');
     }
 
-    final profileRows = await _client
-        .from('profiles')
-        .select('id,display_name')
-        .order('display_name');
-    final users = profileRows
-        .map(
-          (row) => CalendarUser(
-            userId: row['id'] as String,
-            displayName: row['display_name'] as String,
-          ),
-        )
-        .toList(growable: false);
+    final memberSnapshot = await _firestore.collection('members').get();
+    final users =
+        memberSnapshot.docs
+            .map((document) {
+              final displayName = document.data()['displayName'];
+              if (displayName is! String || displayName.trim().isEmpty) {
+                throw StateError(
+                  'Member ${document.id} has no valid display name.',
+                );
+              }
+              return CalendarUser(
+                userId: document.id,
+                displayName: displayName,
+              );
+            })
+            .toList(growable: false)
+          ..sort(
+            (first, second) => first.displayName.compareTo(second.displayName),
+          );
     final userNames = {
       for (final calendarUser in users)
         calendarUser.userId: calendarUser.displayName,
     };
     final currentUser = users.firstWhere(
-      (calendarUser) => calendarUser.userId == user.id,
+      (calendarUser) => calendarUser.userId == user.uid,
       orElse: () => throw StateError(
         'Your user profile could not be loaded. Please refresh.',
       ),
     );
 
-    final rows = await _client
-        .from('dinner_entries')
-        .select('dinner_date,cook_user_id,dinner_name')
-        .order('dinner_date');
+    final dinnerSnapshot = await _firestore.collection('dinners').get();
     final dinners = <DateTime, DinnerDetails>{};
-    for (final row in rows) {
-      final cookUserId = row['cook_user_id'] as String;
+    for (final document in dinnerSnapshot.docs) {
+      final cookUserId = document.data()['cookUserId'];
+      if (cookUserId is! String || cookUserId.isEmpty) {
+        throw FormatException(
+          'Dinner document ${document.id} has no cook user ID.',
+        );
+      }
       final cookName = userNames[cookUserId];
       if (cookName == null) {
         throw StateError('A dinner entry refers to an unknown user.');
       }
-      final date = DateTime.parse(row['dinner_date'] as String);
+      final date = DateTime.parse(document.id);
+      if (dinnerDateDocumentId(date) != document.id) {
+        throw FormatException(
+          'Dinner document ${document.id} has an invalid date ID.',
+        );
+      }
       dinners[DateTime(date.year, date.month, date.day)] =
-          DinnerDetails.fromRow(row, cookName: cookName);
+          DinnerDetails.fromDocument(document.data(), cookName: cookName);
     }
 
     return CalendarSnapshot(
@@ -116,18 +140,19 @@ class SupabaseDinnerCalendarRepository implements DinnerCalendarRepository {
 
   @override
   Future<void> save(DateTime date, DinnerDetails dinner) async {
-    final user = _client.auth.currentUser;
+    final user = _auth.currentUser;
     if (user == null) {
       throw StateError('Sign in to save a dinner.');
     }
 
-    await _client
-        .from('dinner_entries')
-        .upsert(dinner.toRow(date: date), onConflict: 'dinner_date');
+    await _firestore
+        .collection('dinners')
+        .doc(dinnerDateDocumentId(date))
+        .set(dinner.toDocument(), SetOptions(merge: true));
   }
 }
 
-String _dateString(DateTime date) {
+String dinnerDateDocumentId(DateTime date) {
   final year = date.year.toString().padLeft(4, '0');
   final month = date.month.toString().padLeft(2, '0');
   final day = date.day.toString().padLeft(2, '0');

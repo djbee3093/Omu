@@ -1,68 +1,104 @@
 # Omu
 
-Omu is a shared dinner calendar for a household, built with Flutter for the
-web. Every authenticated Supabase account in the project sees the same
-calendar and can assign a cook and optional dinner name to each date.
+Omu is a shared household dinner calendar built with Flutter for the web. It
+uses Firebase Authentication for email/password accounts, Cloud Firestore for
+member profiles and dinners, and Firebase Hosting for the web app.
 
-> The app is still connected to Supabase. Firebase Hosting, Authentication, and
-> Firestore have not been configured yet.
+## Firebase setup
 
-## Household setup
+The Firebase project is `omu-household-manager`. The Flutter web app reads its
+Firebase web app configuration from Dart defines at build time:
 
-Use one Supabase project for the household. The app currently has one shared
-calendar for every authenticated account in that project; it does not support
-separate households or member invitations.
+- `FIREBASE_API_KEY`
+- `FIREBASE_APP_ID`
+- `FIREBASE_MESSAGING_SENDER_ID`
+- `FIREBASE_PROJECT_ID`
 
-1. In the Supabase dashboard, open **SQL Editor** and run the SQL files in
-   `supabase/migrations` in timestamp order. This creates profiles for existing
-   users, automatically creates a profile for each new account, and applies
-   subsequent database updates.
-2. Configure the app with the Supabase project URL and publishable/anon key.
-   Never put the `service_role` key in the app.
-3. While sign-ups are enabled, have each household member create an account
-   using **Sign up** in Omu. Complete any email confirmation required by the
-   project's Auth settings.
-4. Verify the intended users have profiles in Supabase SQL Editor:
+In Firebase Console, enable **Email/Password** under Authentication and create
+the Cloud Firestore database. Deploy the Firestore security rules from the
+repository:
 
-   ```sql
-   select u.id, u.email, p.display_name
-   from auth.users as u
-   left join public.profiles as p on p.id = u.id
-   order by u.created_at;
-   ```
+```powershell
+firebase deploy --only firestore:rules
+```
 
-   Profiles initially use the display name in auth metadata or the email
-   address's local part. Update `public.profiles.display_name` in SQL Editor if
-   household-friendly names are needed.
-5. After the household accounts are confirmed, turn off public account
-   creation in the Supabase dashboard's **Authentication** settings. Existing
-   members can still sign in.
-6. Smoke-test sign-in with each account and confirm each can see the same
-   calendar and save a dinner.
+The web app configuration values are client-side settings, not service-account
+credentials. Never commit a service-account JSON key or embed one in the app.
 
-## Access and privacy
+## Accounts and member approval
 
-Row-level security currently allows every authenticated account in this
-Supabase project to read all profiles and view or edit every dinner entry.
-Turning off sign-ups limits future account creation; it is not household-level
-authorization and does not revoke access from existing accounts. Keep the
-project and app configuration limited to the household. For stronger
-isolation or multiple households, add a household membership model and
-corresponding row-level security policies before sharing more broadly.
+Household members can create accounts with **Sign up** on the app. A new
+account cannot access the calendar until the owner approves it:
 
-Use **Refresh calendar** to fetch updates while the calendar is open; reopening
-the app also reloads the data.
+1. In Firebase Console, open **Authentication** and find the new user's UID.
+2. In **Firestore Database**, create a document in the `members` collection
+   whose document ID is that UID.
+3. Add a string field named `displayName` with the name to show in the
+   calendar.
+
+Create the owner's `members/{uid}` document too. Approved members can view all
+members and shared dinners; signed-in users cannot create or change member
+documents from the app. Approval is managed manually in Firebase Console.
 
 ## Run and build for web
 
-Install Flutter and Chrome, then run these commands from the project directory,
-replacing the example values with your Supabase project's URL and
-publishable/anon key:
+Install Flutter, Chrome, Node.js, and the Firebase CLI. Sign in to the CLI with
+an account that has access to the Firebase project:
 
 ```powershell
-flutter run -d chrome --dart-define=SUPABASE_URL=https://your-project.supabase.co --dart-define=SUPABASE_ANON_KEY=your-publishable-or-anon-key
-flutter build web --release --dart-define=SUPABASE_URL=https://your-project.supabase.co --dart-define=SUPABASE_ANON_KEY=your-publishable-or-anon-key
+firebase login
 ```
 
-The web build is created in `build\web`. The publishable/anon key is intended
-for app clients; never use or include the `service_role` key.
+Run locally or create a release build, replacing the example values with the
+Firebase web app configuration:
+
+```powershell
+flutter run -d chrome --dart-define=FIREBASE_API_KEY=your-api-key --dart-define=FIREBASE_APP_ID=your-app-id --dart-define=FIREBASE_MESSAGING_SENDER_ID=your-sender-id --dart-define=FIREBASE_PROJECT_ID=omu-household-manager
+flutter build web --release --dart-define=FIREBASE_API_KEY=your-api-key --dart-define=FIREBASE_APP_ID=your-app-id --dart-define=FIREBASE_MESSAGING_SENDER_ID=your-sender-id --dart-define=FIREBASE_PROJECT_ID=omu-household-manager
+```
+
+The release build is written to `build/web`. Deploy it manually to Firebase
+Hosting after building:
+
+```powershell
+firebase deploy --only hosting --project omu-household-manager
+```
+
+Hosting serves `build/web` and rewrites app routes to `index.html`. The default
+Firebase project is also set in `.firebaserc`.
+
+## Deploy from GitHub
+
+The GitHub Actions workflow in `.github/workflows/deploy-hosting.yml` runs when
+commits are pushed to `main`. It analyzes the Flutter app, builds the web
+release, and deploys it to the live Firebase Hosting site. It does not deploy
+Firestore rules.
+
+Before the first push, configure the repository's **Settings → Secrets and
+variables → Actions**:
+
+1. Create a dedicated Google Cloud service account for deployment and grant it
+   the **Firebase Hosting Admin** role on the `omu-household-manager` project.
+   Generate a JSON key for that account and add the full JSON contents as the
+   repository secret `FIREBASE_SERVICE_ACCOUNT_OMU_HOUSEHOLD_MANAGER`.
+2. Add these repository Actions variables using the Firebase web app settings
+   from Project settings → General:
+   - `FIREBASE_API_KEY`
+   - `FIREBASE_APP_ID`
+   - `FIREBASE_MESSAGING_SENDER_ID`
+   - `FIREBASE_PROJECT_ID` (`omu-household-manager`)
+
+The web app settings are client-side configuration; the service-account JSON
+is a deployment credential. Never commit the JSON key or expose it in logs.
+After the variables and secret are configured, push a change to `main` and
+confirm the **Deploy Firebase Hosting** workflow succeeds.
+
+## Firestore rules tests
+
+Install the Node.js development dependencies and run the Firestore rules tests
+with the emulator:
+
+```powershell
+npm ci
+npm run test:firestore-rules
+```
